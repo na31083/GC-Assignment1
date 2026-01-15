@@ -1,10 +1,17 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+
+
 
 //
 // --- SCENE SETUP ---
 //
 const scene = new THREE.Scene();
+const textureLoader = new THREE.TextureLoader();
+const gltfLoader = new GLTFLoader();
+
+
 
 //
 // --- CAMERA ---
@@ -17,6 +24,13 @@ const camera = new THREE.PerspectiveCamera(
 );
 camera.position.set(10, 8, 10);
 camera.lookAt(0, 0, 0);
+
+const raycaster = new THREE.Raycaster();
+const mouse = new THREE.Vector2();
+let hoveredObject = null;
+
+
+
 
 //
 // --- RENDERER ---
@@ -89,14 +103,62 @@ function createLabelTexture(text) {
   return tex;
 }
 
+const concreteTex = textureLoader.load('textures/Concrete045_2K-JPG_AmbientOcclusion.jpg');
+concreteTex.colorSpace = THREE.SRGBColorSpace;
+concreteTex.wrapS = THREE.RepeatWrapping;
+concreteTex.wrapT = THREE.RepeatWrapping;
+concreteTex.repeat.set(1, 1);
+
+const brickColor = textureLoader.load('textures/painted_brick_diff_4k.jpg');
+brickColor.colorSpace = THREE.SRGBColorSpace;
+brickColor.wrapS = THREE.RepeatWrapping;
+brickColor.wrapT = THREE.RepeatWrapping;
+brickColor.repeat.set(1, 2); 
+
+
+const matBrick = new THREE.MeshStandardMaterial({
+  map: brickColor,
+  roughness: 0.85,
+  metalness: 0.0
+});
+
+const grassTex = textureLoader.load('textures/Grass001_2K-JPG_Color.jpg');
+grassTex.colorSpace = THREE.SRGBColorSpace;
+grassTex.wrapS = THREE.RepeatWrapping;
+grassTex.wrapT = THREE.RepeatWrapping;
+grassTex.repeat.set(6, 6); 
+
+const asphaltTex = textureLoader.load('textures/aerial_asphalt_01_diff_4k.jpg');
+asphaltTex.colorSpace = THREE.SRGBColorSpace;
+asphaltTex.wrapS = THREE.RepeatWrapping;
+asphaltTex.wrapT = THREE.RepeatWrapping;
+asphaltTex.repeat.set(1, 6); // long road look
+
+
+
+
+
 //
 // --- MATERIALS ---
 //
 const mat301 = new THREE.MeshStandardMaterial({ map: createNumberTexture('301') });
 const mat302 = new THREE.MeshStandardMaterial({ map: createNumberTexture('302') });
 const mat801 = new THREE.MeshStandardMaterial({ map: createNumberTexture('801'), color: 0x319aeb });
-const matGrass = new THREE.MeshStandardMaterial({ color: 0x2cd159 });
-const matRoad = new THREE.MeshStandardMaterial({ color: 0x454745 });
+
+
+const matGrass = new THREE.MeshStandardMaterial({
+  map: grassTex,
+  roughness: 1,
+  metalness: 0
+});
+
+
+const matRoad = new THREE.MeshStandardMaterial({
+  map: asphaltTex,
+  roughness: 0.9,
+  metalness: 0.0
+});
+
 const matTrunk = new THREE.MeshStandardMaterial({ color: 0x8B4513 });
 const matCrown = new THREE.MeshStandardMaterial({ color: 0x0a6b0a });
 const matLeaf = new THREE.MeshStandardMaterial({ color: 0x228B22 });
@@ -143,17 +205,35 @@ b302.position.set(3.2, 0.5, 1);
 scene.add(b302);
 
 // Tall blue building (801)
-const b801 = new THREE.Mesh(boxL, mat801);
+// Tall building (801) WITH LABEL like others
+
+const mat801Label = new THREE.MeshStandardMaterial({
+  map: createNumberTexture('801')
+});
+
+// BoxGeometry material order:
+// [ right, left, top, bottom, front, back ]
+const mat801Array = [
+  matBrick,      // right
+  matBrick,      // left
+  matBrick,      // top
+  matBrick,      // bottom
+  mat801Label,   // front (number)
+  matBrick       // back
+];
+
+const b801 = new THREE.Mesh(boxL, mat801Array);
 b801.rotation.x = -Math.PI / 2;
 b801.position.set(-1, 0.5, -1.9);
 b801.rotateZ(0.74);
 scene.add(b801);
 
+
 //
 // --- BIG WHITE BUILDING (RESTAURANT) ---
 //
 const matBigWhite = new THREE.MeshStandardMaterial({
-  color: 0xededed,
+  map: concreteTex,
   roughness: 0.9,
   metalness: 0.0
 });
@@ -254,6 +334,115 @@ function placeTreesAlongVerticalRoad() {
 }
 placeTreesAlongVerticalRoad();
 
+
+// --- EXTERNAL GLTF MODEL: BENCH ---
+gltfLoader.load(
+  'models/Bench.glb',
+  (gltf) => {
+    const bench = gltf.scene;
+
+    // 1️⃣ Scale FIRST
+    bench.scale.set(1.5, 1.5, 1.5);
+
+    // 2️⃣ Compute bounding box AFTER scaling
+    const box = new THREE.Box3().setFromObject(bench);
+    const size = new THREE.Vector3();
+    box.getSize(size);
+
+    // 3️⃣ Position it nicely on the ground
+    bench.position.set(
+      2.9,          // X (on grass)
+      size.y / 2,   // Y (perfect ground contact)
+      3.2           // Z
+    );
+
+    // 4️⃣ Rotate to face the road
+    bench.rotation.y = 0;
+    //bench.rotation.y = -Math.PI / 2;
+
+    scene.add(bench);
+  },
+  undefined,
+  (error) => {
+    console.error('Error loading bench model:', error);
+  }
+);
+
+
+
+
+
+// --- USER INTERACTION: Hover highlight on buildings using raycasting ---
+
+function setEmissive(mesh) {
+  if (Array.isArray(mesh.material)) {
+    mesh.material.forEach((mat) => {
+      if (mat && mat.emissive) {
+        mat.emissive.set(0xffee88); // highlight color
+      }
+    });
+  } else {
+    if (mesh.material && mesh.material.emissive) {
+      mesh.material.emissive.set(0xffee88);
+    }
+  }
+}
+
+function resetEmissive(mesh) {
+  if (Array.isArray(mesh.material)) {
+    mesh.material.forEach((mat) => {
+      if (mat && mat.emissive) {
+        mat.emissive.set(0x000000);
+      }
+    });
+  } else {
+    if (mesh.material && mesh.material.emissive) {
+      mesh.material.emissive.set(0x000000);
+    }
+  }
+}
+
+
+
+renderer.domElement.addEventListener('pointermove', (event) => {
+  const rect = renderer.domElement.getBoundingClientRect();
+
+  mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+  mouse.y = -(((event.clientY - rect.top) / rect.height) * 2 - 1);
+
+  raycaster.setFromCamera(mouse, camera);
+
+  const intersects = raycaster.intersectObjects([b301, b302, b801, bigBuilding], false);
+
+  if (intersects.length > 0) {
+    // climb to the building mesh (in case we hit edges)
+    let obj = intersects[0].object;
+    while (obj && obj.parent && ![b301, b302, b801, bigBuilding].includes(obj)) {
+      obj = obj.parent;
+    }
+
+    renderer.domElement.style.cursor = 'pointer';
+
+    if (hoveredObject && hoveredObject !== obj) {
+      resetEmissive(hoveredObject);
+    }
+
+    hoveredObject = obj;
+    setEmissive(obj);
+  } else {
+    renderer.domElement.style.cursor = 'default';
+
+    if (hoveredObject) {
+      resetEmissive(hoveredObject);
+      hoveredObject = null;
+    }
+  }
+});
+
+
+
+
+
 //
 // --- ORBIT CONTROLS ---
 //
@@ -267,15 +456,29 @@ controls.maxPolarAngle = Math.PI * 0.95;
 controls.target.set(0, 0.5, 0);
 controls.update();
 
+
+
+let windTime = 0;
+
 //
 // --- ANIMATION LOOP ---
 //
 function animate() {
+  windTime += 0.03;
+
+  scene.traverse((obj) => {
+    if (obj.geometry && 
+       (obj.geometry.type === 'SphereGeometry' || obj.geometry.type === 'ConeGeometry')) {
+      obj.rotation.z = Math.sin(windTime) * 0.15;
+    }
+  });
+
   controls.update();
   renderer.render(scene, camera);
   requestAnimationFrame(animate);
 }
 animate();
+
 
 //
 // --- WINDOW RESIZE HANDLER ---
